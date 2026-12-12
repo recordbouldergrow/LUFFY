@@ -18,8 +18,8 @@ jobs:
 
       - name: Update affected TODO entries
         run: |
+          git branch main origin/main
           python3 - <<'PY'
-          import os
           import re
           import subprocess
           from pathlib import Path
@@ -29,7 +29,6 @@ jobs:
           readme = readme_path.read_text(encoding="utf-8")
           title = "### 📝 Complete TODO List"
           assert title in readme, "Required TODO section title is missing"
-
           entry_re = re.compile(r"^- \[ \] \*\*(.+?):(\d+)\*\* - (.*)$")
 
           def scan_py_files(base):
@@ -48,6 +47,8 @@ jobs:
                       if todo.startswith(":"):
                           todo = todo[1:].strip()
                       entries.append((rel, lineno, todo))
+                  if entries:
+                      result[rel] = entries
               return result
 
           start = readme.index(title)
@@ -65,16 +66,12 @@ jobs:
           assert entry_indexes, "No TODO entries found in README"
 
           changed = subprocess.check_output(
-              ["git", "diff", "--name-only", "main..HEAD", "--", "*.py"],
-              text=True,
+              ["git", "diff", "--name-only", "main..HEAD", "--", "*.py"], text=True
           ).splitlines()
           changed_paths = {p for p in changed if p.endswith(".py")}
           print("Changed Python paths:", sorted(changed_paths))
 
           current = scan_py_files(root)
-          flat_current = [entry for entries in current.values() for entry in entries]
-
-          # Validate the extraction against main without modifying the README.
           main_dir = Path("/tmp/luffy-main")
           if main_dir.exists():
               subprocess.run(["rm", "-rf", str(main_dir)], check=True)
@@ -83,25 +80,20 @@ jobs:
           subprocess.run(["tar", "-x", "-C", str(main_dir)], stdin=archive.stdout, check=True)
           archive.wait()
           main_entries = [entry for entries in scan_py_files(main_dir).values() for entry in entries]
-          main_keys = [(p, n, text) for p, n, text in main_entries]
-          readme_keys = [(p, n, text) for p, n, text in parsed]
+          readme_keys = list(parsed)
           print("README entries:", len(readme_keys))
-          print("Scanned main TODO markers:", len(main_keys))
-          if main_keys != readme_keys:
+          print("Scanned main TODO markers:", len(main_entries))
+          if main_entries != readme_keys:
               readme_set = set(readme_keys)
-              main_set = set(main_keys)
+              main_set = set(main_entries)
               print("Main scan entries not in README:", sorted(main_set - readme_set)[:30])
               print("README entries not in main scan:", sorted(readme_set - main_set)[:30])
 
           retained = [entry for entry in parsed if entry[0] not in changed_paths]
-          replacements = [entry for p in changed_paths for entry in current.get(p, [])]
+          replacements = [entry for p in sorted(changed_paths) for entry in current.get(p, [])]
           updated = retained + replacements
           updated.sort(key=lambda entry: (entry[0], entry[1]))
-          new_entry_lines = [
-              f"- [ ] **{path}:{lineno}** - {text}"
-              for path, lineno, text in updated
-          ]
-
+          new_entry_lines = [f"- [ ] **{path}:{lineno}** - {text}" for path, lineno, text in updated]
           first, last = entry_indexes[0], entry_indexes[-1]
           new_lines = lines[:first] + new_entry_lines + lines[last + 1:]
           new_section = "\n".join(new_lines)
